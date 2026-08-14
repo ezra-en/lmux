@@ -3,7 +3,11 @@
   "version": "0.1.0",
   "description": "Thin Linear CLI: direct GraphQL, multi-workspace, migrate",
   "bin": {
-    "lmux": "./lmux.ts"
+    "lmux": "./bin/lmux.mjs"
   },
-  "license": "MIT"
+  "engines": {
+    "node": ">=23.6"
+  },
+  "license": "MIT",
+  "type": "module"
 }
