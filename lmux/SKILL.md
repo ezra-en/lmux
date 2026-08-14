@@ -9,7 +9,7 @@ Thin single-file Bun/TypeScript CLI wrapping Linear's GraphQL API directly. One 
 
 ## Invocation
 
-`lmux <command>` — installed as a global binary (npm or bun link). During dev: `bun run ~/Projects/lmux/lmux.ts <command>`. Prefer `lmux` over `npx linmux` or `bunx linmux`.
+`lmux <command>` — installed as a global binary from npm (`npm i -g @ezraen/lmux`, requires Node >= 23.6). During dev: `bun run ~/Projects/lmux/lmux.ts <command>`. Prefer `lmux` over `npx linmux` or `bunx linmux`.
 
 ## Config
 

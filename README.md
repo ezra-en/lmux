@@ -5,10 +5,10 @@ A thin Linear CLI. Wraps Linear's GraphQL API directly — one command, one Grap
 ## Install
 
 ```sh
-npm install -g lmux
+npm install -g @ezraen/lmux
 ```
 
-Requires [Bun](https://bun.sh) as the runtime. Or install the skill:
+Requires [Node.js](https://nodejs.org) >= 23.6 (for TypeScript type-stripping). Or install the skill:
 
 ```sh
 npx skills add ezra-en/lmux

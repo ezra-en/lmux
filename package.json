@@ -1,13 +1,20 @@
 {
-  "name": "lmux",
+  "name": "@ezraen/lmux",
   "version": "0.1.0",
   "description": "Thin Linear CLI: direct GraphQL, multi-workspace, migrate",
   "bin": {
-    "lmux": "./bin/lmux.js"
+    "lmux": "./dist/lmux.js"
   },
   "engines": {
     "node": ">=23.6"
   },
   "license": "MIT",
-  "type": "module"
+  "type": "module",
+  "files": [
+    "dist/",
+    "lmux/"
+  ],
+  "scripts": {
+    "prepublishOnly": "bun build ./lmux.ts --outfile ./dist/lmux.js --target node && node -e \"const fs=require('fs');const f='dist/lmux.js';fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace('#!/usr/bin/env bun','#!/usr/bin/env node'))\""
+  }
 }
