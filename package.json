@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Thin Linear CLI: direct GraphQL, multi-workspace, migrate",
   "bin": {
-    "lmux": "./bin/lmux.mjs"
+    "lmux": "./bin/lmux.js"
   },
   "engines": {
     "node": ">=23.6"
