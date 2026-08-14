@@ -1,0 +1,9 @@
+{
+  "name": "lmux",
+  "version": "0.1.0",
+  "description": "Thin Linear CLI: direct GraphQL, multi-workspace, migrate",
+  "bin": {
+    "lmux": "./lmux.ts"
+  },
+  "license": "MIT"
+}
