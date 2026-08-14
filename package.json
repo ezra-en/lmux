@@ -1,6 +1,6 @@
 {
   "name": "@ezraen/lmux",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Thin Linear CLI: direct GraphQL, multi-workspace, migrate",
   "bin": {
     "lmux": "./dist/lmux.js"
