@@ -148,7 +148,12 @@ async function cmdUpdate(apiKey: string, id: string, flags: Record<string, strin
   const input: Record<string, unknown> = {};
   const teamId = flags["team"];
   if (!teamId) throw new Error("update needs --team to resolve state/assignee ids");
+  let fromState: string | undefined;
   if (flags["state"]) {
+    // Read live state first: boards change under you (humans move issues while
+    // you work), and the caller wants [old] -> [new] for the audit trail.
+    const cur = await gql(apiKey, `query($id: String!) { issue(id: $id) { id identifier state { name } } }`, { id });
+    fromState = cur.issue?.state?.name;
     const states = await resolveStates(apiKey, teamId);
     const s = states.find((x: any) => x.name.toLowerCase() === flags["state"]!.toLowerCase());
     if (!s) throw new Error(`State not found: ${flags["state"]}. Available: ${states.map((x: any) => x.name).join(", ")}`);
@@ -167,17 +172,26 @@ async function cmdUpdate(apiKey: string, id: string, flags: Record<string, strin
   }
   if (Object.keys(input).length === 0) throw new Error("nothing to update");
   const d = await gql(apiKey, `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success issue { id identifier state { name } } } }`, { id, input });
-  console.log(JSON.stringify(d.issueUpdate));
+  const out: Record<string, unknown> = { ...d.issueUpdate };
+  if (fromState !== undefined && d.issueUpdate?.issue?.state?.name) {
+    out.transition = `${fromState} -> ${d.issueUpdate.issue.state.name}`;
+  }
+  console.log(JSON.stringify(out));
 }
 
 async function cmdTransition(apiKey: string, id: string, stateName: string, flags: Record<string, string>) {
   const teamId = flags["team"];
   if (!teamId) throw new Error("transition needs --team to resolve the state id");
+  // Read live state first: boards change under you (humans move issues while
+  // you work), and the caller wants [old] -> [new] for the audit trail.
+  const cur = await gql(apiKey, `query($id: String!) { issue(id: $id) { id identifier state { name } } }`, { id });
+  if (!cur.issue) throw new Error(`Issue not found: ${id}`);
+  const fromState = cur.issue.state?.name ?? "(none)";
   const states = await resolveStates(apiKey, teamId);
   const s = states.find((x: any) => x.name.toLowerCase() === stateName.toLowerCase());
   if (!s) throw new Error(`State not found: ${stateName}. Available: ${states.map((x: any) => x.name).join(", ")}`);
   const d = await gql(apiKey, `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success issue { id identifier state { name } } } }`, { id, input: { stateId: s.id } });
-  console.log(JSON.stringify(d.issueUpdate));
+  console.log(JSON.stringify({ ...d.issueUpdate, transition: `${fromState} -> ${d.issueUpdate.issue.state.name}` }));
 }
 
 async function cmdComment(apiKey: string, id: string, body: string) {

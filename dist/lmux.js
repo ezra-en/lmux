@@ -146,7 +146,10 @@ async function cmdUpdate(apiKey, id, flags) {
   const teamId = flags["team"];
   if (!teamId)
     throw new Error("update needs --team to resolve state/assignee ids");
+  let fromState;
   if (flags["state"]) {
+    const cur = await gql(apiKey, `query($id: String!) { issue(id: $id) { id identifier state { name } } }`, { id });
+    fromState = cur.issue?.state?.name;
     const states = await resolveStates(apiKey, teamId);
     const s = states.find((x) => x.name.toLowerCase() === flags["state"].toLowerCase());
     if (!s)
@@ -169,18 +172,26 @@ async function cmdUpdate(apiKey, id, flags) {
   if (Object.keys(input).length === 0)
     throw new Error("nothing to update");
   const d = await gql(apiKey, `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success issue { id identifier state { name } } } }`, { id, input });
-  console.log(JSON.stringify(d.issueUpdate));
+  const out = { ...d.issueUpdate };
+  if (fromState !== undefined && d.issueUpdate?.issue?.state?.name) {
+    out.transition = `${fromState} -> ${d.issueUpdate.issue.state.name}`;
+  }
+  console.log(JSON.stringify(out));
 }
 async function cmdTransition(apiKey, id, stateName, flags) {
   const teamId = flags["team"];
   if (!teamId)
     throw new Error("transition needs --team to resolve the state id");
+  const cur = await gql(apiKey, `query($id: String!) { issue(id: $id) { id identifier state { name } } }`, { id });
+  if (!cur.issue)
+    throw new Error(`Issue not found: ${id}`);
+  const fromState = cur.issue.state?.name ?? "(none)";
   const states = await resolveStates(apiKey, teamId);
   const s = states.find((x) => x.name.toLowerCase() === stateName.toLowerCase());
   if (!s)
     throw new Error(`State not found: ${stateName}. Available: ${states.map((x) => x.name).join(", ")}`);
   const d = await gql(apiKey, `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success issue { id identifier state { name } } } }`, { id, input: { stateId: s.id } });
-  console.log(JSON.stringify(d.issueUpdate));
+  console.log(JSON.stringify({ ...d.issueUpdate, transition: `${fromState} -> ${d.issueUpdate.issue.state.name}` }));
 }
 async function cmdComment(apiKey, id, body) {
   const d = await gql(apiKey, `mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }`, { input: { issueId: id, body } });
