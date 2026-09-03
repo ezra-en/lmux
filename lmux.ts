@@ -1,16 +1,163 @@
 #!/usr/bin/env bun
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { readFileSync, existsSync } from "node:fs";
+import { join, dirname, resolve } from "node:path";
+import { readFileSync, existsSync, realpathSync } from "node:fs";
 
 const API = "https://api.linear.app/graphql";
 
-type Config = { defaultWorkspace: string; workspaces: Record<string, { apiKey: string }> };
+type ScopeConfig = {
+  defaultWorkspace?: string;
+  workspaces?: Record<string, { apiKey: string }>;
+  strict?: boolean;
+};
 
-function loadConfig(): Config {
-  const p = join(homedir(), ".lmux", "config.json");
-  if (!existsSync(p)) throw new Error(`No config at ${p}. Create it with workspaces: { name: { apiKey } }`);
+type Config = {
+  defaultWorkspace: string;
+  workspaces: Record<string, { apiKey: string }>;
+  scopes?: Record<string, ScopeConfig>;
+};
+
+type ResolvedConfig = Config & {
+  _meta: {
+    globalPath: string;
+    scopedPath: string | null;
+    scopeName: string | null;
+    cwd: string;
+    strict: boolean;
+    allWorkspaces: Record<string, { apiKey: string }>;
+  };
+};
+
+function globalConfigPath(): string {
+  return join(homedir(), ".lmux", "config.json");
+}
+
+function loadJson(p: string): any {
   return JSON.parse(readFileSync(p, "utf-8"));
+}
+
+function loadGlobalConfig(): { config: Config | null; path: string } {
+  const p = globalConfigPath();
+  if (!existsSync(p)) return { config: null, path: p };
+  try {
+    return { config: loadJson(p) as Config, path: p };
+  } catch (e: any) {
+    throw new Error(`Malformed global config at ${p}: ${e.message}`);
+  }
+}
+
+function detectScopeName(cwd: string): string | null {
+  const projectsRoot = join(homedir(), "projects");
+  let rel: string;
+  try { rel = realpathSync(cwd); } catch { rel = resolve(cwd); }
+  if (rel === projectsRoot || !rel.startsWith(projectsRoot + "/")) return null;
+  const rest = rel.slice(projectsRoot.length + 1);
+  const scope = rest.split("/")[0];
+  return scope || null;
+}
+
+function findAncestorScopedConfig(cwd: string, globalPath: string): { config: Partial<Config> & { strict?: boolean }; path: string } | null {
+  let dir: string;
+  try { dir = realpathSync(cwd); } catch { dir = resolve(cwd); }
+  while (true) {
+    const candidate = join(dir, ".lmux", "config.json");
+    if (candidate !== globalPath && existsSync(candidate)) {
+      try {
+        const cfg = loadJson(candidate) as Partial<Config> & { strict?: boolean };
+        return { config: cfg, path: candidate };
+      } catch (e: any) {
+        throw new Error(`Malformed scoped config at ${candidate}: ${e.message}`);
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+    // stop after reaching fs root; don't walk beyond homedir indefinitely is fine — we already walk to root for "anywhere" support
+  }
+  return null;
+}
+
+function collectAllWorkspaces(global: Config | null, fileScoped: Partial<Config> | null): Record<string, { apiKey: string }> {
+  const all: Record<string, { apiKey: string }> = {};
+  if (global?.workspaces) Object.assign(all, global.workspaces);
+  if (global?.scopes) {
+    for (const sc of Object.values(global.scopes)) {
+      if (sc.workspaces) Object.assign(all, sc.workspaces);
+    }
+  }
+  if (fileScoped?.workspaces) Object.assign(all, fileScoped.workspaces);
+  return all;
+}
+
+function mergeConfigs(
+  global: Config | null,
+  scopeFromMap: ScopeConfig | null,
+  fileScoped: (Partial<Config> & { strict?: boolean }) | null,
+): { defaultWorkspace: string; workspaces: Record<string, { apiKey: string }>; strict: boolean } {
+  const scopeStrict = scopeFromMap?.strict === true;
+  const fileStrict = (fileScoped as any)?.strict === true;
+  const strict = scopeStrict || fileStrict;
+
+  let workspaces: Record<string, { apiKey: string }> = {};
+  if (strict) {
+    // strict: only scope + file, not global. If scope has no workspaces but file does, file wins.
+    // If both empty, strict with no workspaces is an error later.
+    if (scopeFromMap?.workspaces) Object.assign(workspaces, scopeFromMap.workspaces);
+    if (fileScoped?.workspaces) Object.assign(workspaces, fileScoped.workspaces);
+    // if strict but neither defines workspaces, fall back to global filtered? keep empty to error
+  } else {
+    if (global?.workspaces) Object.assign(workspaces, global.workspaces);
+    if (scopeFromMap?.workspaces) Object.assign(workspaces, scopeFromMap.workspaces);
+    if (fileScoped?.workspaces) Object.assign(workspaces, fileScoped.workspaces);
+  }
+
+  const defaultWorkspace =
+    (fileScoped as any)?.defaultWorkspace ??
+    scopeFromMap?.defaultWorkspace ??
+    global?.defaultWorkspace ??
+    "";
+
+  return { defaultWorkspace, workspaces, strict };
+}
+
+function loadConfig(cwd = process.cwd()): ResolvedConfig {
+  const { config: global, path: gPath } = loadGlobalConfig();
+  const scopeName = detectScopeName(cwd);
+  const scopeFromMap = scopeName && global?.scopes?.[scopeName] ? global.scopes[scopeName] : null;
+  const ancestor = findAncestorScopedConfig(cwd, gPath);
+  const fileScoped = ancestor?.config ?? null;
+
+  const merged = mergeConfigs(global, scopeFromMap, fileScoped);
+  const allWorkspaces = collectAllWorkspaces(global, fileScoped);
+
+  if (!merged.defaultWorkspace && Object.keys(merged.workspaces).length === 0) {
+    // No config anywhere
+    const hint = ancestor?.path ?? gPath;
+    throw new Error(`No config at ${hint}. Create it with workspaces: { name: { apiKey } }`);
+  }
+  if (!merged.defaultWorkspace) {
+    // workspaces exist but no default — pick first as fallback? keep error for explicitness unless single workspace
+    if (Object.keys(merged.workspaces).length === 1) {
+      merged.defaultWorkspace = Object.keys(merged.workspaces)[0];
+    } else {
+      throw new Error(`No defaultWorkspace resolved (cwd=${cwd} scope=${scopeName ?? "-"}). Set defaultWorkspace in ${ancestor?.path ?? gPath} or scopes[${scopeName ?? "?"}].`);
+    }
+  }
+
+  const out: ResolvedConfig = {
+    defaultWorkspace: merged.defaultWorkspace,
+    workspaces: merged.workspaces,
+    scopes: global?.scopes,
+    _meta: {
+      globalPath: gPath,
+      scopedPath: ancestor?.path ?? null,
+      scopeName,
+      cwd: (() => { try { return realpathSync(cwd); } catch { return resolve(cwd); } })(),
+      strict: merged.strict,
+      allWorkspaces,
+    },
+  };
+  return out;
 }
 
 function pickWorkspace(conf: Config, flag: string | undefined): string {
@@ -24,12 +171,28 @@ function keyOf(conf: Config, ws: string): string {
   return w.apiKey;
 }
 
+function keyOfWithFallback(conf: ResolvedConfig, ws: string, allowGlobalFallback: boolean): string {
+  const w = conf.workspaces[ws];
+  if (w) return w.apiKey;
+  if (allowGlobalFallback) {
+    const gw = conf._meta.allWorkspaces[ws];
+    if (gw) return gw.apiKey;
+  }
+  const available = Object.keys(conf.workspaces).join(", ");
+  const hint = conf._meta.strict ? ` (strict scope "${conf._meta.scopeName}" — use --workspace with a workspace from this scope, or run outside the scope for other workspaces)` : "";
+  throw new Error(`Workspace "${ws}" not in config${hint}. Available in this scope: ${available}`);
+}
+
 async function gql(apiKey: string, query: string, vars: Record<string, unknown> = {}) {
   const res = await fetch(API, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: apiKey },
     body: JSON.stringify({ query, variables: vars }),
   });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`Linear API ${res.status} ${res.statusText}${body ? `: ${body.slice(0, 500)}` : ""}`);
+  }
   const json: any = await res.json();
   if (json.errors?.length) throw new Error(json.errors.map((e: any) => e.message).join("; "));
   return json.data;
@@ -257,17 +420,20 @@ async function rehostImages(apiKey: string, description: string | null | undefin
 }
 
 async function migrateWorkspaces(flags: Record<string, string>) {
-  const conf = loadConfig();
+  // migrate is cross-workspace: resolve against all known workspaces regardless of cwd strictness
+  const conf = loadConfig(process.cwd());
   const from = flags["from"]; const to = flags["to"];
   const projName = flags["project"];
+  const dstTeamKey = flags["team"];
   if (!from || !to || !projName) throw new Error("migrate needs --from <ws> --to <ws> --project <name>");
-  const srcKey = keyOf(conf, from);
-  const dstKey = keyOf(conf, to);
+  if (!dstTeamKey) throw new Error("migrate needs --team <KEY> (target team key, e.g. LND)");
+  // For migrate, allow fallback to allWorkspaces so --from/--to can reference any workspace even when in a strict scope
+  const srcKey = keyOfWithFallback(conf, from, true);
+  const dstKey = keyOfWithFallback(conf, to, true);
   const dry = flags["dry-run"] === "true";
 
   const srcProj = await findProject(srcKey, projName);
   const srcTeamId = srcProj.teams.nodes[0]?.id;
-  const dstTeamKey = flags["team"] ?? "BET";
   const dstTeam = await resolveTeam(dstKey, dstTeamKey);
 
   const srcStates = await resolveStates(srcKey, srcTeamId);
@@ -279,6 +445,7 @@ async function migrateWorkspaces(flags: Record<string, string>) {
   // fetch all issues (paginated) incl comments + attachments
   const issues: any[] = [];
   let after: string | null = null;
+  let hasNextPage = true;
   do {
     const d = await gql(srcKey, `query($id: String!, $after: String) { project(id: $id) { issues(first: 50, after: $after) {
       nodes { id identifier title description priority estimate createdAt parent { id } state { id name type } assignee { id email name }
@@ -288,7 +455,8 @@ async function migrateWorkspaces(flags: Record<string, string>) {
       pageInfo { hasNextPage endCursor } } } }`, { id: srcProj.id, after });
     issues.push(...d.project.issues.nodes);
     after = d.project.issues.pageInfo.endCursor;
-  } while (after);
+    hasNextPage = d.project.issues.pageInfo.hasNextPage;
+  } while (hasNextPage);
 
   const usedStates = [...new Set(issues.map((i) => i.state?.name).filter(Boolean))];
   const usedLabels = [...new Set(issues.flatMap((i) => i.labels.nodes.map((l: any) => l.name)))];
@@ -409,6 +577,32 @@ async function migrateWorkspaces(flags: Record<string, string>) {
   console.log(JSON.stringify(summary, null, 2));
 }
 
+async function cmdScope(conf: ResolvedConfig, flags: Record<string, string>) {
+  const ws = pickWorkspace(conf, flags["workspace"]);
+  const info = {
+    cwd: conf._meta.cwd,
+    scope: conf._meta.scopeName,
+    globalPath: conf._meta.globalPath,
+    scopedPath: conf._meta.scopedPath,
+    defaultWorkspace: conf.defaultWorkspace,
+    resolvedWorkspace: ws,
+    workspaces: Object.keys(conf.workspaces),
+    allWorkspaces: Object.keys(conf._meta.allWorkspaces),
+    strict: conf._meta.strict,
+    scopes: conf.scopes ? Object.keys(conf.scopes) : [],
+  };
+  if (flags["json"] === "true") return console.log(JSON.stringify(info, null, 2));
+  console.log(`cwd:       ${info.cwd}`);
+  console.log(`scope:     ${info.scope ?? "(none)"}${info.strict ? " (strict)" : ""}`);
+  console.log(`global:    ${info.globalPath}${existsSync(info.globalPath) ? "" : " (missing)"}`);
+  console.log(`scoped:    ${info.scopedPath ?? "(none)"}`);
+  console.log(`default:   ${info.defaultWorkspace}`);
+  console.log(`resolved:  ${info.resolvedWorkspace} ${flags["workspace"] ? "(via --workspace)" : info.scopedPath ? `(via ${info.scopedPath})` : info.scope && conf.scopes?.[info.scope] ? `(via scopes[${info.scope}])` : "(via global)"}`);
+  console.log(`workspaces: ${info.workspaces.join(", ") || "(none)"}${info.strict ? " [strict — only these visible in this scope]" : ""}`);
+  if (info.strict) console.log(`all:        ${info.allWorkspaces.join(", ")} (available via --workspace override)`);
+  if (info.scopes.length) console.log(`scopes:     ${info.scopes.join(", ")}`);
+}
+
 // ---- main ------------------------------------------------------------------
 
 async function main() {
@@ -418,20 +612,35 @@ async function main() {
     console.log(`usage: lmux <command> [args...]
 
   me                                auth probe (viewer + org)
+  scope [--workspace W] [--json]     show resolved scope/workspace/config
   list [--team KEY] [--project NAME] [--workspace W] [--json]
   get <id> [--workspace W] [--json]
   update <id> --team KEY [--state NAME] [--assignee EMAIL] [--priority 0-4] [--workspace W]
   transition <id> <state> --team KEY [--workspace W]
   comment <id> <body> [--workspace W]
   create --team KEY --title "..." [--project NAME --state NAME --assignee EMAIL --priority 0-4 --estimate N --labels a,b --parent ID --description "..." --workspace W]
-  migrate --from W --to W --project NAME [--team KEY] [--dry-run]
+  migrate --from W --to W --project NAME --team KEY [--dry-run]
 `);
     process.exit(1);
   }
 
-  const conf = loadConfig();
+  // migrate is global (explicit --from/--to) — still load scoped config for workspace resolution inside it
+  if (cmd === "migrate") {
+    try { return await migrateWorkspaces(flags); } catch (e: any) { console.error(`error: ${e.message}`); process.exit(1); }
+  }
+
+  // scope/config inspection does not need an API key
+  if (cmd === "scope" || cmd === "config") {
+    try {
+      const conf = loadConfig(process.cwd());
+      return await cmdScope(conf, flags);
+    } catch (e: any) { console.error(`error: ${e.message}`); process.exit(1); }
+  }
+
+  const conf = loadConfig(process.cwd());
   const ws = pickWorkspace(conf, flags["workspace"]);
-  const apiKey = keyOf(conf, ws);
+  const explicitWs = flags["workspace"] !== undefined;
+  const apiKey = keyOfWithFallback(conf, ws, explicitWs);
   const json = flags["json"] === "true";
 
   try {
@@ -443,7 +652,6 @@ async function main() {
       case "transition": return await cmdTransition(apiKey, pos[1], pos[2], flags);
       case "comment": return await cmdComment(apiKey, pos[1], pos.slice(2).join(" "));
       case "create": return await cmdCreate(apiKey, flags);
-      case "migrate": return await migrateWorkspaces(flags);
       default: throw new Error(`unknown command: ${cmd}`);
     }
   } catch (e: any) {
